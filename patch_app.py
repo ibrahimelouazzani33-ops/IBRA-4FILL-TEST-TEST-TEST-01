@@ -21,6 +21,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(IbraGoogleAuthPlugin.class);
         registerPlugin(IbraSysPlugin.class);
         super.onCreate(savedInstanceState);
+        getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
     }
 }'''
 
