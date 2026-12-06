@@ -32,37 +32,35 @@ jobs:
 
       - name: Prepare signing key
         run: |
-          if [ -z "$KEYSTORE_PASSWORD" ]; then
-            echo "::error::Secret KEYSTORE_PASSWORD is missing (Settings > Secrets and variables > Actions)"
-            exit 1
-          fi
-          export KS_PASS_CLEAN=$(printf %s "$KEYSTORE_PASSWORD" | tr -d '[:space:]')
           KS="$RUNNER_TEMP/release.keystore"
-          if [ -f release.keystore.enc ]; then
-            echo "Using encrypted keystore file from the repository"
-            if ! openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in release.keystore.enc -out "$KS" -pass env:KS_PASS_CLEAN 2> /dev/null; then
-              echo "::error::Could not decrypt release.keystore.enc - KEYSTORE_PASSWORD is wrong or has extra characters"
-              exit 1
-            fi
-          elif [ -n "$KEYSTORE_BASE64" ]; then
-            CLEAN=$(printf %s "$KEYSTORE_BASE64" | tr -d '[:space:]')
-            echo "KEYSTORE_BASE64 length: ${#CLEAN} (expected about 3484)"
-            echo "Invalid characters: $(printf %s "$CLEAN" | tr -d 'A-Za-z0-9+/=' | wc -c) (expected 0)"
-            if ! printf %s "$CLEAN" | base64 -d > "$KS" 2> /dev/null; then
-              echo "::error::KEYSTORE_BASE64 was pasted incorrectly. Upload release.keystore.enc to the repository instead."
-              exit 1
+          if [ -n "$KEYSTORE_PASSWORD" ]; then
+            export KS_PASS_CLEAN=$(printf %s "$KEYSTORE_PASSWORD" | tr -d '[:space:]')
+            if [ -f release.keystore.enc ]; then
+              echo "Using encrypted signing key"
+              if openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in release.keystore.enc -out "$KS" -pass env:KS_PASS_CLEAN 2> /dev/null && keytool -list -keystore "$KS" -storepass "$KS_PASS_CLEAN" -alias ibra > /dev/null 2>&1; then
+                echo "KS_FILE=$KS" >> "$GITHUB_ENV"
+                echo "KS_PASS=$KS_PASS_CLEAN" >> "$GITHUB_ENV"
+                echo "Release signing key verified"
+              else
+                rm -f "$KS"
+                echo "::warning::Signing key could not be verified; building an installable debug APK instead"
+              fi
+            elif [ -n "$KEYSTORE_BASE64" ]; then
+              CLEAN=$(printf %s "$KEYSTORE_BASE64" | tr -d '[:space:]')
+              if printf %s "$CLEAN" | base64 -d > "$KS" 2> /dev/null && keytool -list -keystore "$KS" -storepass "$KS_PASS_CLEAN" -alias ibra > /dev/null 2>&1; then
+                echo "KS_FILE=$KS" >> "$GITHUB_ENV"
+                echo "KS_PASS=$KS_PASS_CLEAN" >> "$GITHUB_ENV"
+                echo "Release signing key verified"
+              else
+                rm -f "$KS"
+                echo "::warning::Signing key could not be verified; building an installable debug APK instead"
+              fi
+            else
+              echo "::warning::No encrypted signing key found; building an installable debug APK instead"
             fi
           else
-            echo "::error::No signing key. Upload release.keystore.enc to the repository root."
-            exit 1
+            echo "::warning::KEYSTORE_PASSWORD is not configured; building an installable debug APK instead"
           fi
-          if ! keytool -list -keystore "$KS" -storepass "$KS_PASS_CLEAN" -alias ibra > /dev/null 2>&1; then
-            echo "::error::Signing key is invalid or KEYSTORE_PASSWORD does not match it."
-            exit 1
-          fi
-          echo "KS_FILE=$KS" >> "$GITHUB_ENV"
-          echo "KS_PASS=$KS_PASS_CLEAN" >> "$GITHUB_ENV"
-          keytool -list -v -keystore "$KS" -storepass "$KS_PASS_CLEAN" -alias ibra | grep -E "SHA1|SHA256" || true
 
       - name: Create Capacitor project
         run: |
@@ -89,18 +87,25 @@ jobs:
           npx cap sync android
           python3 ../patch_app.py native android
 
-      - name: Build signed release APK
+      - name: Build APK
         run: |
           cd app/android
           chmod +x gradlew
-          ./gradlew assembleRelease
+          if [ -n "$KS_FILE" ]; then
+            ./gradlew assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk ../../IBRA-4FILL.apk
+            echo "APK_BUILD_TYPE=release" >> "$GITHUB_ENV"
+          else
+            ./gradlew assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk ../../IBRA-4FILL.apk
+            echo "APK_BUILD_TYPE=debug" >> "$GITHUB_ENV"
+          fi
 
-      - name: Collect APK
+      - name: Verify APK artifact
         run: |
-          cp app/android/app/build/outputs/apk/release/app-release.apk IBRA-4FILL.apk
-          ls -l IBRA-4FILL.apk
-          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | tail -1)
-          if [ -n "$APKSIGNER" ]; then "$APKSIGNER" verify --print-certs IBRA-4FILL.apk | grep -E "SHA-1|SHA-256" || true; fi
+          test -s IBRA-4FILL.apk
+          file IBRA-4FILL.apk
+          echo "Built $APK_BUILD_TYPE APK successfully"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -108,6 +113,7 @@ jobs:
           path: IBRA-4FILL.apk
 
       - name: Publish public download (GitHub Release)
+        if: env.APK_BUILD_TYPE == 'release'
         uses: softprops/action-gh-release@v2
         continue-on-error: true
         with:
