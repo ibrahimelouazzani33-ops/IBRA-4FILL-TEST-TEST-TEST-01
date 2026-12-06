@@ -3661,9 +3661,11 @@ async function boot(){
     buildLock();
     $("ref-dt").value=dateStr();
     renderTypeMenu();resetForm();showTab("add");wireGlobal();renderSync();
-    if(lockEnabled())unlockFlow().catch(function(){rootEl.classList.remove("locked","lk-open");});
-    else{rootEl.classList.remove("locked");afterUnlock();}
+    const needsUnlock=lockEnabled();
+    rootEl.classList.remove("locked","lk-open");
+    if(!needsUnlock)afterUnlock();
     window.__ibraReady=true;
+    if(needsUnlock)setTimeout(function(){unlockFlow().catch(function(){rootEl.classList.remove("locked","lk-open");});},EXIT_SEC*1000+50);
   }catch(e){
     rootEl.classList.remove("locked","lk-open");
     if(window.console)console.error(e);
